@@ -1,0 +1,150 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private visitor preferences, saved monument bookmarks, and accessibility configuration.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID matching the document ID."
+        },
+        "visitorProfile": {
+          "type": "string",
+          "enum": ["indian", "international"],
+          "description": "Active visitor pricing and helpline profile."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "hi", "kn", "ta", "te", "mr", "bn", "fr", "es", "de", "ja"],
+          "description": "Preferred UI and narration language code."
+        },
+        "bookmarkedSlugs": {
+          "type": "array",
+          "description": "Bounded list (max 50) of saved monument slugs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last preference update."
+        }
+      },
+      "required": ["uid", "visitorProfile", "language", "bookmarkedSlugs", "updatedAt"]
+    },
+    "Contribution": {
+      "title": "Contribution",
+      "description": "Community-submitted monument record or optional photogrammetry GLB asset reference.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the submitting user."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Official monument or site name."
+        },
+        "stateOrUT": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "description": "Indian State or Union Territory."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "temples",
+            "forts",
+            "palaces",
+            "buddhist-jain",
+            "rock-cut-caves",
+            "tombs",
+            "stepwells",
+            "worship",
+            "colonial-modernist",
+            "archaeological"
+          ]
+        },
+        "builtYear": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 1200
+        },
+        "glbModelUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorId", "name", "stateOrUT", "category", "description", "status", "createdAt"]
+    },
+    "Feedback": {
+      "title": "Feedback",
+      "description": "Evaluate App micro-survey entry capturing user rating and WebAR performance telemetry.",
+      "type": "object",
+      "properties": {
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "rating": {
+          "type": "number",
+          "description": "1 to 5 star quality rating."
+        },
+        "fps": {
+          "type": "number",
+          "description": "Observed AR frame rate."
+        },
+        "loadTimeMs": {
+          "type": "number",
+          "description": "Measured app/scene load time in milliseconds."
+        },
+        "visitorProfile": {
+          "type": "string",
+          "enum": ["indian", "international"]
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["authorId", "rating", "fps", "loadTimeMs", "visitorProfile", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/userProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Strictly owner-scoped private preferences and saved monument bookmarks."
+    },
+    "/contributions/{contribId}": {
+      "schema": { "$ref": "#/entities/Contribution" },
+      "description": "Community monument and 3D GLB model submissions queue."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/Feedback" },
+      "description": "App evaluation feedback surveys capturing rating, FPS, and load time."
+    }
+  }
+}

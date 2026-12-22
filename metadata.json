@@ -1,0 +1,6 @@
+{
+  "name": "Dharohar AR",
+  "description": "BharatAR — India's Living Cultural Heritage & WebAR Platform combining an all-India monument registry, dual citizen/international visitor norms, Vision AI recognition, multilingual voice guides with captions, and interactive 3D AR reconstructions.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

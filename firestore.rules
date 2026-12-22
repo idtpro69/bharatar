@@ -1,0 +1,151 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'idtpro69@gmail.com'
+      );
+    }
+
+    function isValidLanguage(lang) {
+      return lang is string && lang.size() >= 2 && lang.size() <= 16 && lang.matches('^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$');
+    }
+
+    function isValidCategory(cat) {
+      return cat in [
+        'temples',
+        'forts',
+        'palaces',
+        'buddhist-jain',
+        'rock-cut-caves',
+        'tombs',
+        'stepwells',
+        'worship',
+        'colonial-modernist',
+        'archaeological'
+      ];
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'visitorProfile', 'language', 'bookmarkedSlugs', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'visitorProfile', 'language', 'bookmarkedSlugs', 'updatedAt'])
+        && data.uid is string && data.uid == request.auth.uid && isValidId(data.uid)
+        && data.visitorProfile in ['indian', 'international']
+        && data.language is string && isValidLanguage(data.language)
+        && data.bookmarkedSlugs is list
+        && data.bookmarkedSlugs.size() <= 50
+        && (data.bookmarkedSlugs.size() == 0 || data.bookmarkedSlugs[0] is string)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidContribution(data) {
+      return data.keys().hasAll(['authorId', 'name', 'stateOrUT', 'category', 'description', 'status', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'name', 'stateOrUT', 'category', 'builtYear', 'description', 'glbModelUrl', 'status', 'createdAt'])
+        && data.authorId is string && isValidId(data.authorId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.stateOrUT is string && data.stateOrUT.size() >= 2 && data.stateOrUT.size() <= 64
+        && data.category is string && isValidCategory(data.category)
+        && data.description is string && data.description.size() >= 10 && data.description.size() <= 1200
+        && (!('builtYear' in data) || (data.builtYear is string && data.builtYear.size() <= 60))
+        && (!('glbModelUrl' in data) || (data.glbModelUrl is string && data.glbModelUrl.size() <= 400))
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll(['authorId', 'rating', 'fps', 'loadTimeMs', 'visitorProfile', 'createdAt'])
+        && data.keys().hasOnly(['authorId', 'rating', 'fps', 'loadTimeMs', 'visitorProfile', 'comment', 'createdAt'])
+        && data.authorId is string && data.authorId == request.auth.uid && isValidId(data.authorId)
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.fps is number && data.fps >= 0 && data.fps <= 240
+        && data.loadTimeMs is number && data.loadTimeMs >= 0 && data.loadTimeMs <= 120000
+        && data.visitorProfile in ['indian', 'international']
+        && (!('comment' in data) || (data.comment is string && data.comment.size() <= 800))
+        && data.createdAt == request.time;
+    }
+
+    // Trusted RBAC admins collection (read-only to owner)
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Private owner-only user preferences and bookmarks
+    match /userProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming());
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['visitorProfile', 'language', 'bookmarkedSlugs', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    // Community monument & GLB submissions
+    match /contributions/{contribId} {
+      allow get: if isSignedIn() && isValidId(contribId) && (existing().authorId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(contribId)
+        && isValidContribution(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(contribId)
+        && isValidContribution(incoming())
+        && existing().status == 'pending'
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+        );
+      allow delete: if isVerifiedUser() && isValidId(contribId) && (existing().authorId == request.auth.uid || isAdmin());
+    }
+
+    // Evaluate App feedback micro-survey
+    match /feedback/{feedbackId} {
+      allow get: if isSignedIn() && isValidId(feedbackId) && (existing().authorId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(feedbackId)
+        && isValidFeedback(incoming());
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(feedbackId) && (existing().authorId == request.auth.uid || isAdmin());
+    }
+  }
+}
