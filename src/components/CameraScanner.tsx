@@ -31,7 +31,9 @@ import {
   startImageTo3DGeneration,
 } from '../services/model3DPipeline';
 import {
+  translateHistorySection,
   translateMonumentFull,
+  type TranslatedHistoryResult,
   type TranslatedMonumentCard,
 } from '../services/translationService';
 import {
@@ -167,6 +169,10 @@ export function CameraScanner({
   );
   const [localizedPayload, setLocalizedPayload] = useState<MonumentTranslationPayload | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
+  const [translatedHistory, setTranslatedHistory] = useState<TranslatedHistoryResult | null>(null);
+  const [isTranslatingHistory, setIsTranslatingHistory] = useState(false);
+  const [translationError, setTranslationError] = useState<string | null>(null);
+  const baseLanguageRef = useRef<string>('en');
 
   const [isDemoBackdrop, setIsDemoBackdrop] = useState<boolean>(
     Boolean(initialMonument || localGlbPreview),
@@ -517,6 +523,68 @@ export function CameraScanner({
     [onFpsReport],
   );
 
+  // Reactive History translation strictly via POST /api/translate-history
+  useEffect(() => {
+    if (!baseAnalysis?.name) {
+      setTranslatedHistory(null);
+      setIsTranslatingHistory(false);
+      setTranslationError(null);
+      return;
+    }
+
+    const baseLang = baseLanguageRef.current;
+    const targetInfo = getLanguageInfo(preferences.language);
+    const isEnglishTarget =
+      targetInfo.code === 'en' ||
+      targetInfo.code === 'en-IN' ||
+      targetInfo.code === 'en-US' ||
+      targetInfo.code === 'en-GB';
+    const isEnglishBase =
+      baseLang === 'en' || baseLang === 'en-IN' || baseLang === 'en-US' || baseLang === 'en-GB';
+
+    if (targetInfo.code === baseLang || (isEnglishTarget && isEnglishBase)) {
+      setTranslatedHistory({
+        historyText: baseAnalysis.historySummary,
+        intangibleHeritage: baseAnalysis.intangibleHeritage,
+        damageAndConservation: baseAnalysis.damageAndConservation,
+        targetLanguage: targetInfo.name,
+      });
+      setIsTranslatingHistory(false);
+      setTranslationError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setIsTranslatingHistory(true);
+    setTranslationError(null);
+
+    void translateHistorySection({
+      historyText: baseAnalysis.historySummary,
+      intangibleHeritage: baseAnalysis.intangibleHeritage,
+      damageAndConservation: baseAnalysis.damageAndConservation,
+      targetLanguage: preferences.language,
+    })
+      .then((result) => {
+        if (cancelled) return;
+        setTranslatedHistory(result);
+        setIsTranslatingHistory(false);
+        setTranslationError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setIsTranslatingHistory(false);
+        setTranslatedHistory(null);
+        setTranslationError(
+          err instanceof Error ? err.message : 'History translation failed. Please retry.',
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseAnalysis?.name, preferences.language]);
+
   const activeAnalysis: MonumentAnalysis | null = baseAnalysis
     ? {
         ...baseAnalysis,
@@ -524,10 +592,18 @@ export function CameraScanner({
         era: localizedPayload?.era || baseAnalysis.era,
         location: localizedPayload?.location || baseAnalysis.location,
         architecturalStyle: localizedPayload?.architecturalStyle || baseAnalysis.architecturalStyle,
-        historySummary: localizedPayload?.historySummary || baseAnalysis.historySummary,
-        intangibleHeritage: localizedPayload?.intangibleHeritage || baseAnalysis.intangibleHeritage,
+        historySummary:
+          translatedHistory?.historyText ||
+          localizedPayload?.historySummary ||
+          baseAnalysis.historySummary,
+        intangibleHeritage:
+          translatedHistory?.intangibleHeritage ||
+          localizedPayload?.intangibleHeritage ||
+          baseAnalysis.intangibleHeritage,
         damageAndConservation:
-          localizedPayload?.damageAndConservation || baseAnalysis.damageAndConservation,
+          translatedHistory?.damageAndConservation ||
+          localizedPayload?.damageAndConservation ||
+          baseAnalysis.damageAndConservation,
         architecturalParts:
           localizedPayload?.architecturalParts || baseAnalysis.architecturalParts,
       }
@@ -613,6 +689,10 @@ export function CameraScanner({
     }
     setBaseAnalysis(null);
     setLocalizedPayload(null);
+    setTranslatedHistory(null);
+    setTranslationError(null);
+    setIsTranslatingHistory(false);
+    baseLanguageRef.current = 'en';
     setSelectedHotspot(null);
     setSelectedSmartPin(null);
     setDrawerOpen(false);
@@ -648,8 +728,12 @@ export function CameraScanner({
       setSelectedHotspot(null);
       setSelectedSmartPin(null);
       setIsDemoBackdrop(demoBackdrop);
+      baseLanguageRef.current =
+        result.source === 'gemini-vision' ? preferences.language : 'en';
       setBaseAnalysis(result);
       setLocalizedPayload(null);
+      setTranslatedHistory(null);
+      setTranslationError(null);
       setResolvedStrategy(result.arRenderStrategy);
       setResolvedGlbUrl(result.glbModelUrl);
       setModelInfo(null);
@@ -664,7 +748,7 @@ export function CameraScanner({
       setDrawerTab('history');
       pendingAutoNarrateRef.current = Boolean(preferences.autoNarrate);
     },
-    [handleStopVoice, onClearLocalGlb, preferences.autoNarrate, stopPolling3D],
+    [handleStopVoice, onClearLocalGlb, preferences.autoNarrate, preferences.language, stopPolling3D],
   );
 
   // Trigger async Image-to-3D generation from current scan/image (Tripo3D OpenAPI v3 via Express proxy)
@@ -1073,9 +1157,9 @@ export function CameraScanner({
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={handleCaptureAndAnalyze}
+                onClick={() => nativeCamInputRef.current?.click()}
                 disabled={scanStatus === 'capturing' || scanStatus === 'analyzing'}
-                className="flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl bg-[#D4A373] px-5 text-sm font-semibold text-[#0B0F14] hover:bg-[#E6BE94] disabled:opacity-60"
+                className="flex min-h-[50px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#D4A373] px-5 text-sm font-semibold text-[#0B0F14] shadow-lg hover:bg-[#E6BE94] disabled:opacity-60 sm:w-auto"
               >
                 <Camera className="h-4 w-4" />
                 <span>
@@ -1083,18 +1167,18 @@ export function CameraScanner({
                     ? strings.analyzingBtn
                     : scanStatus === 'capturing'
                     ? strings.capturingBtn
-                    : strings.analyzeBtn}
+                    : 'Snap / Upload Monument Photo'}
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => nativeCamInputRef.current?.click()}
-                disabled={scanStatus === 'capturing' || scanStatus === 'analyzing'}
-                className="hud-panel flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl px-4 text-sm font-medium text-[#F5EFE6] hover:border-[#D4A373]/60 disabled:opacity-60"
+                onClick={handleCaptureAndAnalyze}
+                disabled={scanStatus === 'capturing' || scanStatus === 'analyzing' || !cameraActive}
+                className="hud-panel flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl px-4 text-sm font-medium text-[#F5EFE6] hover:border-[#D4A373]/60 disabled:opacity-45"
               >
-                <Camera className="h-4 w-4 text-[#D4A373]" />
-                <span>Take Photo</span>
+                <ScanLine className="h-4 w-4 text-[#D4A373]" />
+                <span>{strings.analyzeBtn}</span>
               </button>
 
               <button
@@ -1205,6 +1289,23 @@ export function CameraScanner({
 
             {!dockCollapsed && (
               <div className="space-y-3 border-t border-white/10 px-4 py-3 text-xs">
+                {translationError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-red-400/55 bg-red-950/90 px-3 py-2 text-[11px] text-red-100"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-300" />
+                    <span className="flex-1">{translationError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTranslationError(null)}
+                      className="cursor-pointer text-red-200/80 hover:text-white"
+                      aria-label="Dismiss error"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 {genNotice && (
                   <div className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
@@ -1454,17 +1555,39 @@ export function CameraScanner({
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm leading-relaxed thin-scroll">
+              {translationError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-red-400/55 bg-red-950/90 px-3.5 py-2.5 text-xs leading-relaxed text-red-100"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
+                  <span>{translationError}</span>
+                </div>
+              )}
+
               {drawerTab === 'history' && (
-                <p className="text-[#F5EFE6]/86">{activeAnalysis.historySummary}</p>
+                <p className="text-[#F5EFE6]/86">
+                  {isTranslatingHistory
+                    ? 'Translating...'
+                    : translatedHistory?.historyText || ''}
+                </p>
               )}
 
               {drawerTab === 'traditions' && (
-                <p className="text-[#F5EFE6]/86">{activeAnalysis.intangibleHeritage}</p>
+                <p className="text-[#F5EFE6]/86">
+                  {isTranslatingHistory
+                    ? 'Translating...'
+                    : translatedHistory?.intangibleHeritage || ''}
+                </p>
               )}
 
               {drawerTab === 'conservation' && (
                 <div className="space-y-4">
-                  <p className="text-[#F5EFE6]/86">{activeAnalysis.damageAndConservation}</p>
+                  <p className="text-[#F5EFE6]/86">
+                    {isTranslatingHistory
+                      ? 'Translating...'
+                      : translatedHistory?.damageAndConservation || ''}
+                  </p>
                   <div className="rounded-xl border border-[#D4A373]/30 bg-[#D4A373]/8 p-3.5 text-xs text-[#E6BE94]">
                     {strings.responsibleBanner}
                   </div>

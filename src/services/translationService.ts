@@ -328,3 +328,57 @@ export async function translateMonumentFull(
 
   return fallbackPayload;
 }
+
+export interface TranslatedHistoryResult {
+  historyText: string;
+  intangibleHeritage: string;
+  damageAndConservation: string;
+  targetLanguage: string;
+}
+
+/**
+ * Direct server-side history translation via POST /api/translate-history.
+ * Never swallows errors — throws the exact error message for visible UI display.
+ */
+export async function translateHistorySection(params: {
+  historyText: string;
+  intangibleHeritage: string;
+  damageAndConservation: string;
+  targetLanguage: string;
+}): Promise<TranslatedHistoryResult> {
+  const lang = getLanguageInfo(params.targetLanguage);
+  const res = await fetch('/api/translate-history', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      historyText: params.historyText,
+      intangibleHeritage: params.intangibleHeritage,
+      damageAndConservation: params.damageAndConservation,
+      targetLanguage: lang.name,
+      bcp47: lang.bcp47,
+    }),
+  });
+
+  if (!res.ok) {
+    let errMsg = `Translation failed (HTTP ${res.status}).`;
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload.error) errMsg = payload.error;
+    } catch {
+      // keep HTTP error message
+    }
+    throw new Error(errMsg);
+  }
+
+  const data = (await res.json()) as Partial<TranslatedHistoryResult>;
+  if (!data || (!data.historyText && !data.intangibleHeritage && !data.damageAndConservation)) {
+    throw new Error('Translation service returned empty text.');
+  }
+
+  return {
+    historyText: data.historyText || params.historyText,
+    intangibleHeritage: data.intangibleHeritage || params.intangibleHeritage,
+    damageAndConservation: data.damageAndConservation || params.damageAndConservation,
+    targetLanguage: data.targetLanguage || lang.name,
+  };
+}

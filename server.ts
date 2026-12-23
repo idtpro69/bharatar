@@ -567,7 +567,102 @@ app.post('/api/tts', async (req: Request, res: Response) => {
   }
 });
 
-app.post('/api/analyze', async (req: Request, res: Response) => {
+app.post('/api/translate-history', async (req: Request, res: Response) => {
+  try {
+    const body = req.body as {
+      historyText?: string;
+      intangibleHeritage?: string;
+      damageAndConservation?: string;
+      targetLanguage?: string;
+      bcp47?: string;
+    };
+    const historyText = typeof body.historyText === 'string' ? body.historyText.trim() : '';
+    const intangibleHeritage =
+      typeof body.intangibleHeritage === 'string' ? body.intangibleHeritage.trim() : '';
+    const damageAndConservation =
+      typeof body.damageAndConservation === 'string' ? body.damageAndConservation.trim() : '';
+    const targetLanguage =
+      typeof body.targetLanguage === 'string' && body.targetLanguage.trim().length > 0
+        ? body.targetLanguage.trim().slice(0, 80)
+        : '';
+
+    if (!targetLanguage) {
+      res.status(400).json({ error: 'Missing targetLanguage for history translation.' });
+      return;
+    }
+    if (!historyText && !intangibleHeritage && !damageAndConservation) {
+      res.status(400).json({ error: 'Missing history text to translate.' });
+      return;
+    }
+
+    if (!hasGeminiKey()) {
+      res.status(500).json({
+        error: 'GEMINI_API_KEY is not configured on the server. Add it in AI Studio Secrets.',
+        code: 'KEY_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are a scholarly Indian cultural heritage translator. Translate the provided fields accurately and naturally into the requested target language and native script. Return strictly valid JSON with exact keys: "historyText", "intangibleHeritage", "damageAndConservation". Preserve UNESCO, ASI, AMASR, numbers, and dates.',
+      input: [
+        `Target Language: ${targetLanguage}${body.bcp47 ? ` (BCP-47: ${body.bcp47})` : ''}`,
+        '',
+        JSON.stringify({
+          historyText,
+          intangibleHeritage,
+          damageAndConservation,
+        }),
+      ].join('\n'),
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(500).json({ error: 'Gemini returned an empty translation response.' });
+      return;
+    }
+
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      res.status(500).json({ error: 'Could not parse JSON from Gemini translation response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(jsonMatch[0]) as {
+      historyText?: unknown;
+      intangibleHeritage?: unknown;
+      damageAndConservation?: unknown;
+    };
+
+    res.json({
+      historyText:
+        typeof parsed.historyText === 'string' && parsed.historyText.trim().length > 0
+          ? parsed.historyText
+          : historyText,
+      intangibleHeritage:
+        typeof parsed.intangibleHeritage === 'string' && parsed.intangibleHeritage.trim().length > 0
+          ? parsed.intangibleHeritage
+          : intangibleHeritage,
+      damageAndConservation:
+        typeof parsed.damageAndConservation === 'string' &&
+        parsed.damageAndConservation.trim().length > 0
+          ? parsed.damageAndConservation
+          : damageAndConservation,
+      targetLanguage,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err || 'History translation failed.');
+    console.error('[api/translate-history]', message);
+    res.status(500).json({ error: message });
+  }
+});
+
+async function handleScanMonument(req: Request, res: Response) {
   try {
     const body = req.body as {
       imageBase64?: string;
@@ -577,7 +672,12 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
       languageName?: string;
     };
     const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
-    const rawMime = typeof body.mimeType === 'string' ? body.mimeType : 'image/jpeg';
+    const dataPrefixMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/i);
+    const detectedMime = dataPrefixMatch?.[1]?.toLowerCase();
+    const rawMime =
+      typeof body.mimeType === 'string' && body.mimeType
+        ? body.mimeType.toLowerCase()
+        : detectedMime || 'image/jpeg';
     const mimeType = ['image/jpeg', 'image/png', 'image/webp'].includes(rawMime)
       ? rawMime
       : 'image/jpeg';
@@ -589,14 +689,14 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
     }
 
     if (!hasGeminiKey()) {
-      res.status(503).json({
-        error: 'Vision AI key is not configured on the server.',
+      res.status(500).json({
+        error: 'GEMINI_API_KEY is not configured on the server. Add it in AI Studio Secrets.',
         code: 'KEY_UNAVAILABLE',
       });
       return;
     }
 
-    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/i, '').trim();
     if (cleanBase64.length < 100) {
       res.status(400).json({ error: 'Captured image frame is empty or corrupted.' });
       return;
@@ -605,18 +705,16 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     const promptText = [
       'Carefully examine the actual photograph and identify the EXACT monument, temple, fort, palace, mosque, church, stupa, tomb, statue, or historic building visible.',
-      'Use Google Search grounding when helpful to verify the monument name, construction date, dynasty/architect, location, historical facts, and current conservation status.',
-      `Write EVERY descriptive field (name, era, location, architecturalStyle, historySummary, intangibleHeritage, damageAndConservation, and all architecturalParts titles and descriptions) natively in ${languageName} (BCP-47: ${bcp47}).`,
-      `Set matchedSlug ONLY if the monument is an EXACT match to one of these IDs: ${KNOWN_SLUGS.filter((s) => s !== 'custom').join(', ')}. Otherwise ALWAYS set matchedSlug to "custom". NEVER guess a different monument (like Hampi) just because it is in the list.`,
-      'Assess conservationRiskLevel as "Low", "Moderate", "High", or "Critical".',
-      'Provide 3 to 5 architecturalParts visible in the photo. For EACH part return box2d as [ymin, xmin, ymax, xmax] normalized 0-1000 locating that feature in the image frame, and set isDamagedOrRestorable=true if weathered, cracked, eroded, or missing architectural ornament.',
-      'Return strictly valid JSON only.',
+      'Use Google Search grounding to verify the exact monument name, construction date, dynasty/architect, location, historical facts, and current conservation status.',
+      `Write EVERY descriptive field (name, era, location, architecturalStyle, historySummary, intangibleHeritage, damageAndConservation, and all architecturalParts titles and descriptions) in ${languageName} (BCP-47: ${bcp47}).`,
+      `Set matchedSlug ONLY if the monument is an EXACT match to one of these IDs: ${KNOWN_SLUGS.filter((s) => s !== 'custom').join(', ')}. Otherwise ALWAYS set matchedSlug to "custom". NEVER guess or default to Hampi or any preset monument.`,
+      'Respond with ONE raw JSON object containing keys: matchedSlug (string), name (string), era (string), location (string), architecturalStyle (string), confidenceScore (number 0-100), conservationRiskLevel ("Low" | "Moderate" | "High" | "Critical"), historySummary (string), intangibleHeritage (string), damageAndConservation (string), architecturalParts (array of 3-5 objects with title, description, box2d [ymin,xmin,ymax,xmax] 0-1000, isDamagedOrRestorable boolean).',
     ].join(' ');
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'You are the chief architectural historian and conservation specialist for BharatAR. Identify the exact monument visible in the image accurately—never hallucinate or default to a preset monument like Hampi. Return strictly valid JSON matching the requested schema.',
+        'You are the chief architectural historian and conservation specialist for BharatAR. Identify the EXACT monument visible in the image accurately—never hallucinate or default to Hampi or any preset monument. Output strictly valid JSON only.',
       tools: [{ type: 'google_search' }],
       input: [
         {
@@ -630,34 +728,27 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
         },
       ],
       generation_config: { thinking_level: 'low' },
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: MONUMENT_SCHEMA,
-      },
       store: false,
     });
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
-      res.status(502).json({ error: 'Vision AI returned an empty response. Please retry with a clearer photo.' });
+      res.status(500).json({ error: 'Vision AI returned an empty response. Please retry with a clearer photo.' });
       return;
     }
 
-    const unfenced = rawText
-      .replace(/^```(?:json)?\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(unfenced) as Record<string, unknown>;
-    } catch {
-      const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        res.status(502).json({ error: 'Vision AI response could not be parsed as JSON. Please try scanning again.' });
-        return;
-      }
-      parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      res.status(500).json({
+        error: `Vision AI response could not be parsed as JSON: ${rawText.slice(0, 160)}`,
+      });
+      return;
+    }
+    const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+
+    if (!parsed.name || typeof parsed.name !== 'string' || !parsed.name.trim()) {
+      res.status(500).json({ error: 'Vision AI did not return a monument name. Please try a clearer photo.' });
+      return;
     }
 
     // Extract Google Search grounding url_citation sources
@@ -705,13 +796,14 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : 'Unexpected vision analysis error.';
-    const statusMatch = message.match(/\b(400|403|404|429)\b/);
-    const statusCode = statusMatch ? Number(statusMatch[1]) : 500;
-    console.error('[api/analyze]', message);
-    res.status(statusCode >= 400 && statusCode < 600 ? statusCode : 500).json({ error: message });
+    const message = err instanceof Error ? err.message : String(err || 'Unexpected vision analysis error.');
+    console.error('[api/scan-monument]', message);
+    res.status(500).json({ error: message });
   }
-});
+}
+
+app.post('/api/scan-monument', handleScanMonument);
+app.post('/api/analyze', handleScanMonument);
 
 /* -------------------------------------------------------------------------- */
 /* Server-Side Image-to-3D Reconstruction Proxy (Tripo3D OpenAPI v3)          */

@@ -67,8 +67,8 @@ function assertFrameNotBlank(canvas: HTMLCanvasElement, ctx: CanvasRenderingCont
 
 export function compressVideoFrameToBase64(
   video: HTMLVideoElement,
-  maxDimension = 1024,
-  quality = 0.82,
+  maxDimension = 800,
+  quality = 0.8,
 ): string {
   if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
     throw new Error(
@@ -90,8 +90,8 @@ export function compressVideoFrameToBase64(
 
 export async function compressImageFileToBase64(
   file: File,
-  maxDimension = 1024,
-  quality = 0.82,
+  maxWidth = 800,
+  quality = 0.8,
 ): Promise<string> {
   // Fallback via Image + ObjectURL for older iOS Safari builds where createImageBitmap struggles with EXIF/HEIC
   const canvas = document.createElement('canvas');
@@ -141,7 +141,7 @@ export async function compressImageFileToBase64(
     if (!width || !height) {
       throw new Error('Selected image has zero dimensions. Please choose another photo.');
     }
-    const scale = Math.min(1, maxDimension / Math.max(width, height));
+    const scale = Math.min(1, maxWidth / width);
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
     ctx.drawImage(drawSource, 0, 0, canvas.width, canvas.height);
@@ -269,7 +269,7 @@ export async function analyzeMonumentImage(params: {
   }
 
   const langInfo = getLanguageInfo(language);
-  const response = await fetch('/api/analyze', {
+  const response = await fetch('/api/scan-monument', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
