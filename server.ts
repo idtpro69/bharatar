@@ -325,6 +325,7 @@ app.get('/api/status', (_req: Request, res: Response) => {
     bhashiniConfigured: hasBhashiniKey(),
     tripoConfigured: hasTripoKey(),
     model: 'gemini-helium',
+    translationModel: 'gemini-3.5-flash-lite',
     ttsModel: 'gemini-3.8-flash-lite-tts',
     registryCount: KNOWN_SLUGS.length - 1,
   });
@@ -371,7 +372,7 @@ app.post('/api/translate', async (req: Request, res: Response) => {
 
     const ai = getGeminiClient();
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       system_instruction:
         'You are an expert multilingual cultural heritage translator for India. Translate every string value in the JSON object naturally and accurately into the target language and script while preserving every key identically. Transliterate monument/city names into the target script when natural (Devanagari, Kannada, Tamil, Telugu, Malayalam, Bengali, Gurmukhi, Gujarati, Odia, Urdu/Nastaliq, Arabic, Japanese, Korean, Chinese, Cyrillic, etc.). Preserve ₹ currency symbols, numbers, URLs, and acronyms (UNESCO, ASI, AMASR, RPwD, DPDP). Return strictly valid JSON with identical keys.',
       input: `Target language: ${languageName} (BCP-47: ${bcp47})\n\nJSON:\n${JSON.stringify(filtered)}`,
@@ -442,7 +443,7 @@ app.post('/api/translate-monument', async (req: Request, res: Response) => {
 
     const ai = getGeminiClient();
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       system_instruction:
         'You are a scholarly heritage translator. Translate every human-readable text field in the monument JSON object (including name, era, location, architecturalStyle, historySummary, intangibleHeritage, damageAndConservation, freeEntryRules, timings, closedOn, bestSeason, accessibilityNotes, etiquetteAndRules, and every item inside architecturalParts) into the requested language and script. Keep the JSON structure and keys identical. Keep ₹ symbols, numbers, and UNESCO/ASI/AMASR intact.',
       input: `Target language: ${languageName} (BCP-47: ${bcp47})\n\nMonument JSON:\n${JSON.stringify(monument)}`,
@@ -605,7 +606,7 @@ app.post('/api/translate-history', async (req: Request, res: Response) => {
 
     const ai = getGeminiClient();
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       system_instruction:
         'You are a scholarly Indian cultural heritage translator. Translate the provided fields accurately and naturally into the requested target language and native script. Return strictly valid JSON with exact keys: "historyText", "intangibleHeritage", "damageAndConservation". Preserve UNESCO, ASI, AMASR, numbers, and dates.',
       input: [
