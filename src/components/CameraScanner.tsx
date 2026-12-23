@@ -20,7 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { INDIA_MONUMENTS, MONUMENT_BY_SLUG } from '../data/indiaMonuments';
+import { MONUMENT_BY_SLUG } from '../data/indiaMonuments';
 import { getLanguageInfo } from '../data/languages';
 import { getCoreStrings } from '../i18n/translations';
 import {
@@ -145,8 +145,11 @@ export function CameraScanner({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCamInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const cachedBlobUrlRef = useRef<string | null>(null);
+  const prevBaseAnalysisRef = useRef<MonumentAnalysis | null>(null);
+  const pendingAutoNarrateRef = useRef(false);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraActive, setCameraActive] = useState(false);
@@ -232,31 +235,96 @@ export function CameraScanner({
       stopCameraStream();
       setCameraError(null);
       if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError(
-          'Live camera is unavailable in this browser. Upload a monument photo or choose a 3D demo below.',
-        );
+        const hint = !window.isSecureContext
+          ? 'Live camera requires HTTPS on mobile browsers. Use "Take Photo" or "Upload Photo" below.'
+          : 'Live camera is unavailable in this browser. Use "Take Photo" or "Upload Photo" below.';
+        setCameraError(hint);
         return;
       }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+
+      const constraintCandidates: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: mode },
             width: { ideal: 1280 },
             height: { ideal: 720 },
           },
           audio: false,
-        });
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => undefined);
+        },
+        {
+          video: { facingMode: { ideal: mode } },
+          audio: false,
+        },
+        { video: true, audio: false },
+      ];
+
+      let stream: MediaStream | null = null;
+      let lastError: unknown = null;
+
+      for (const constraints of constraintCandidates) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastError = err;
+          const name = err instanceof DOMException ? err.name : '';
+          if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+            break;
+          }
         }
-        setCameraActive(true);
-      } catch {
-        setCameraError(
-          'Camera permission was declined or unavailable. Upload a monument image or explore a 3D demo below.',
-        );
       }
+
+      if (!stream) {
+        const errName = lastError instanceof DOMException ? lastError.name : '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          setCameraError(
+            'Camera permission was denied. Enable camera access in browser settings, or tap "Take Photo" / "Upload Photo" below.',
+          );
+        } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+          setCameraError(
+            'No camera was detected on this device. Tap "Take Photo" or "Upload Photo" to scan a monument.',
+          );
+        } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+          setCameraError(
+            'Camera is already in use by another app or tab. Close it and retry, or tap "Take Photo" / "Upload Photo".',
+          );
+        } else {
+          const detail = lastError instanceof Error ? lastError.message : String(lastError || '');
+          setCameraError(
+            `Unable to start live camera${detail ? ` (${detail})` : ''}. Tap "Take Photo" or "Upload Photo" below.`,
+          );
+        }
+        return;
+      }
+
+      streamRef.current = stream;
+      const video = videoRef.current;
+      if (video) {
+        video.setAttribute('playsinline', 'true');
+        video.setAttribute('webkit-playsinline', 'true');
+        video.muted = true;
+        video.srcObject = stream;
+        if (video.readyState < 1) {
+          await new Promise<void>((resolve) => {
+            const done = () => {
+              video.removeEventListener('loadedmetadata', done);
+              video.removeEventListener('error', done);
+              window.clearTimeout(timer);
+              resolve();
+            };
+            const timer = window.setTimeout(done, 2500);
+            video.addEventListener('loadedmetadata', done, { once: true });
+            video.addEventListener('error', done, { once: true });
+          });
+        }
+        await video.play().catch((playErr: unknown) => {
+          const msg = playErr instanceof Error ? playErr.message : '';
+          setCameraError(
+            `Tap the screen or use "Take Photo" if live preview is paused by your browser${msg ? ` (${msg})` : ''}.`,
+          );
+        });
+      }
+      setCameraActive(true);
     },
     [stopCameraStream],
   );
@@ -390,13 +458,22 @@ export function CameraScanner({
   // Auto-translate monument + norms + hotspots whenever baseAnalysis or language changes
   useEffect(() => {
     if (!baseAnalysis) {
+      prevBaseAnalysisRef.current = null;
       setLocalizedPayload(null);
       return;
+    }
+
+    const monumentChanged = prevBaseAnalysisRef.current !== baseAnalysis;
+    prevBaseAnalysisRef.current = baseAnalysis;
+    if (monumentChanged) {
+      setLocalizedPayload(null);
     }
 
     let cancelled = false;
     const wasSpeaking =
       playbackStateRef.current === 'playing' || playbackStateRef.current === 'loading';
+    const shouldAutoNarrate = pendingAutoNarrateRef.current;
+    pendingAutoNarrateRef.current = false;
     const matched = baseAnalysis.matchedSlug ? MONUMENT_BY_SLUG[baseAnalysis.matchedSlug] : undefined;
 
     // Immediately stop old language audio on language switch
@@ -411,7 +488,7 @@ export function CameraScanner({
       setLocalizedPayload(payload);
       setIsTranslating(false);
 
-      if (wasSpeaking) {
+      if (wasSpeaking || shouldAutoNarrate) {
         void speakTextSection(
           'full',
           baseAnalysis.matchedSlug,
@@ -572,6 +649,7 @@ export function CameraScanner({
       setSelectedSmartPin(null);
       setIsDemoBackdrop(demoBackdrop);
       setBaseAnalysis(result);
+      setLocalizedPayload(null);
       setResolvedStrategy(result.arRenderStrategy);
       setResolvedGlbUrl(result.glbModelUrl);
       setModelInfo(null);
@@ -584,17 +662,9 @@ export function CameraScanner({
       setOpacity(0.92);
       setScanStatus('tracking');
       setDrawerTab('history');
-      if (preferences.autoNarrate) {
-        window.setTimeout(() => {
-          void speakTextSection(
-            'full',
-            result.matchedSlug,
-            `${result.name}. ${result.era}. ${result.location}. ${result.historySummary} ${result.intangibleHeritage}`,
-          );
-        }, 600);
-      }
+      pendingAutoNarrateRef.current = Boolean(preferences.autoNarrate);
     },
-    [handleStopVoice, onClearLocalGlb, preferences.autoNarrate, speakTextSection, stopPolling3D],
+    [handleStopVoice, onClearLocalGlb, preferences.autoNarrate, stopPolling3D],
   );
 
   // Trigger async Image-to-3D generation from current scan/image (Tripo3D OpenAPI v3 via Express proxy)
@@ -757,9 +827,7 @@ export function CameraScanner({
   const isLocalPreview = activeAnalysis?.matchedSlug === 'local-glb-preview';
   const backdropImage =
     isDemoBackdrop && activeAnalysis && !isLocalPreview
-      ? activeAnalysis.capturedImageUrl ||
-        matchedDbMonument?.previewImage ||
-        INDIA_MONUMENTS[0].previewImage
+      ? activeAnalysis.capturedImageUrl || matchedDbMonument?.previewImage || null
       : null;
 
   const use3DScene =
@@ -884,6 +952,15 @@ export function CameraScanner({
         onChange={handleFileUpload}
         aria-label={strings.uploadPhotoBtn}
       />
+      <input
+        ref={nativeCamInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={handleFileUpload}
+        aria-label="Take monument photo with device camera"
+      />
 
       {/* Top HUD Bar */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 px-3 py-3 sm:px-5">
@@ -984,8 +1061,11 @@ export function CameraScanner({
 
           <div className="pointer-events-auto w-full max-w-xl space-y-3">
             {(cameraError || scanError) && (
-              <div className="hud-panel flex items-start gap-2.5 rounded-xl border-amber-400/40 px-4 py-3 text-xs text-amber-100">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+              <div
+                role="alert"
+                className="flex items-start gap-2.5 rounded-xl border border-red-400/55 bg-red-950/85 px-4 py-3 text-xs leading-relaxed text-red-100 shadow-lg backdrop-blur-md"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-300" />
                 <span>{scanError || cameraError}</span>
               </div>
             )}
@@ -1009,8 +1089,19 @@ export function CameraScanner({
 
               <button
                 type="button"
+                onClick={() => nativeCamInputRef.current?.click()}
+                disabled={scanStatus === 'capturing' || scanStatus === 'analyzing'}
+                className="hud-panel flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl px-4 text-sm font-medium text-[#F5EFE6] hover:border-[#D4A373]/60 disabled:opacity-60"
+              >
+                <Camera className="h-4 w-4 text-[#D4A373]" />
+                <span>Take Photo</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="hud-panel flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl px-4 text-sm font-medium text-[#F5EFE6] hover:border-[#D4A373]/60"
+                disabled={scanStatus === 'capturing' || scanStatus === 'analyzing'}
+                className="hud-panel flex min-h-[46px] cursor-pointer items-center gap-2 rounded-xl px-4 text-sm font-medium text-[#F5EFE6] hover:border-[#D4A373]/60 disabled:opacity-60"
               >
                 <Upload className="h-4 w-4" />
                 <span>{strings.uploadPhotoBtn}</span>
@@ -1483,6 +1574,29 @@ export function CameraScanner({
 
               {drawerTab === 'norms' && !matchedDbMonument && (
                 <p className="text-xs text-[#F5EFE6]/75">{strings.responsibleBanner}</p>
+              )}
+
+              {activeAnalysis.sources && activeAnalysis.sources.length > 0 && (
+                <div className="space-y-2 border-t border-white/10 pt-4">
+                  <p className="font-mono text-[11px] uppercase tracking-wider text-[#E6BE94]">
+                    Verified Sources
+                  </p>
+                  <ul className="space-y-1.5">
+                    {activeAnalysis.sources.map((src, idx) => (
+                      <li key={`${src.url}-${idx}`}>
+                        <a
+                          href={src.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs text-[#D4A373] underline-offset-2 hover:text-[#E6BE94] hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" />
+                          <span className="break-all">{src.title || src.url}</span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
               <p className="border-t border-white/10 pt-4 text-[11px] leading-relaxed text-[#F5EFE6]/52">

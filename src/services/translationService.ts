@@ -287,8 +287,9 @@ export async function translateMonumentFull(
     return { ...fallbackPayload, ...embedded };
   }
 
-  // 2. Check IndexedDB cache
-  const cacheKey = `${analysis.matchedSlug}::${lang.bcp47}`;
+  // 2. Check IndexedDB cache (include normalized name so dynamic AI monuments never collide)
+  const nameKey = analysis.name.toLowerCase().replace(/\s+/g, '_').slice(0, 40);
+  const cacheKey = `${analysis.matchedSlug}::${nameKey}::${lang.bcp47}`;
   const cached = await idbGet<MonumentTranslationPayload>(STORE_MONUMENTS, cacheKey);
   if (cached?.historySummary) {
     return { ...fallbackPayload, ...cached };
@@ -300,7 +301,7 @@ export async function translateMonumentFull(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        slug: analysis.matchedSlug,
+        slug: `${analysis.matchedSlug}::${nameKey}`,
         language: lang.code,
         bcp47: lang.bcp47,
         languageName: lang.name,

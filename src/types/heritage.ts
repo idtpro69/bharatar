@@ -137,6 +137,11 @@ export interface MonumentTranslationPayload {
   architecturalParts: ArchitecturalPart[];
 }
 
+export interface GroundingSource {
+  url: string;
+  title?: string;
+}
+
 export interface MonumentAnalysis {
   matchedSlug: string;
   matchedPresetId: MonumentPresetId;
@@ -152,6 +157,7 @@ export interface MonumentAnalysis {
   intangibleHeritage: string;
   damageAndConservation: string;
   architecturalParts: ArchitecturalPart[];
+  sources?: GroundingSource[];
   source: 'gemini-vision' | 'demo-archive';
   capturedImageUrl?: string;
 }

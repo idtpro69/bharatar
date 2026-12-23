@@ -415,7 +415,7 @@ app.post('/api/translate-monument', async (req: Request, res: Response) => {
       monument?: Record<string, unknown>;
     };
     const { code, bcp47, languageName } = sanitizeLangMeta(body);
-    const slug = typeof body.slug === 'string' ? body.slug.slice(0, 80) : 'custom';
+    const slug = typeof body.slug === 'string' ? body.slug.slice(0, 140) : 'custom';
     const monument = body.monument && typeof body.monument === 'object' ? body.monument : null;
 
     if (!monument) {
@@ -603,11 +603,21 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
     }
 
     const ai = getGeminiClient();
+    const promptText = [
+      'Carefully examine the actual photograph and identify the EXACT monument, temple, fort, palace, mosque, church, stupa, tomb, statue, or historic building visible.',
+      'Use Google Search grounding when helpful to verify the monument name, construction date, dynasty/architect, location, historical facts, and current conservation status.',
+      `Write EVERY descriptive field (name, era, location, architecturalStyle, historySummary, intangibleHeritage, damageAndConservation, and all architecturalParts titles and descriptions) natively in ${languageName} (BCP-47: ${bcp47}).`,
+      `Set matchedSlug ONLY if the monument is an EXACT match to one of these IDs: ${KNOWN_SLUGS.filter((s) => s !== 'custom').join(', ')}. Otherwise ALWAYS set matchedSlug to "custom". NEVER guess a different monument (like Hampi) just because it is in the list.`,
+      'Assess conservationRiskLevel as "Low", "Moderate", "High", or "Critical".',
+      'Provide 3 to 5 architecturalParts visible in the photo. For EACH part return box2d as [ymin, xmin, ymax, xmax] normalized 0-1000 locating that feature in the image frame, and set isDamagedOrRestorable=true if weathered, cracked, eroded, or missing architectural ornament.',
+      'Return strictly valid JSON only.',
+    ].join(' ');
 
     const interaction = await ai.interactions.create({
       model: 'gemini-helium',
       system_instruction:
-        'You are the chief architectural historian and conservation specialist for BharatAR, India’s national digital heritage platform. Return accurate JSON matching the schema.',
+        'You are the chief architectural historian and conservation specialist for BharatAR. Identify the exact monument visible in the image accurately—never hallucinate or default to a preset monument like Hampi. Return strictly valid JSON matching the requested schema.',
+      tools: [{ type: 'google_search' }],
       input: [
         {
           type: 'image',
@@ -616,13 +626,7 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
         },
         {
           type: 'text',
-          text: [
-            'Analyze this monument photograph.',
-            `Write EVERY descriptive field (name, era, location, architecturalStyle, historySummary, intangibleHeritage, damageAndConservation, and all architecturalParts titles and descriptions) natively in ${languageName} (BCP-47: ${bcp47}).`,
-            'Set matchedSlug to the EXACT matching monument slug from the allowed enum, or "custom" if not an exact match. Never pick a similar-looking substitute monument.',
-            'Assess conservationRiskLevel as "Low", "Moderate", "High", or "Critical".',
-            'Provide 3 to 5 architecturalParts visible in the photo. For EACH part return box2d as [ymin, xmin, ymax, xmax] normalized 0-1000 locating that feature in the image frame, and set isDamagedOrRestorable=true if weathered, cracked, eroded, or missing architectural ornament.',
-          ].join(' '),
+          text: promptText,
         },
       ],
       generation_config: { thinking_level: 'low' },
@@ -636,11 +640,44 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
 
     const rawText = interaction.output_text?.trim();
     if (!rawText) {
-      res.status(502).json({ error: 'Vision AI returned an empty response.' });
+      res.status(502).json({ error: 'Vision AI returned an empty response. Please retry with a clearer photo.' });
       return;
     }
 
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    const unfenced = rawText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(unfenced) as Record<string, unknown>;
+    } catch {
+      const jsonMatch = unfenced.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        res.status(502).json({ error: 'Vision AI response could not be parsed as JSON. Please try scanning again.' });
+        return;
+      }
+      parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    }
+
+    // Extract Google Search grounding url_citation sources
+    const seenUrls = new Set<string>();
+    const sources: Array<{ url: string; title?: string }> = [];
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
+                seenUrls.add(ann.url);
+                sources.push({ url: ann.url, title: ann.title });
+              }
+            }
+          }
+        }
+      }
+    }
+
     const matchedSlug = KNOWN_SLUGS.includes(String(parsed.matchedSlug))
       ? String(parsed.matchedSlug)
       : 'custom';
@@ -664,6 +701,7 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
         architecturalParts: Array.isArray(parsed.architecturalParts)
           ? parsed.architecturalParts.slice(0, 5)
           : [],
+        sources: sources.slice(0, 6),
       },
     });
   } catch (err: unknown) {
